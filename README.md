@@ -4,7 +4,7 @@ Here you can find various versions of [box64](https://github.com/ptitSeb/box64) 
 
 ## Details regarding releases
 
-- This repository includes versions with the dynamic recompiler (introduced in box64 v0.0.6 for aarch64, and in box64 v0.2.4 for rv64gc) under the "DynaRec" section.
+- This repository includes versions with the dynamic re-compiler (introduced in box64 v0.0.6 for aarch64, and in box64 v0.2.4 for rv64gc). Binaries that have it have "dynarec" in their names.
 - All releases include box32 by default, starting with box64 v0.3.2.
 
 ## Downloads
@@ -33,13 +33,13 @@ box64-rpi5      | ARM 64-bit (aarch64), 16K pages  | Raspberry Pi 5 SoC
 
 Have a target that you would like to see supported? [Open an issue!](https://github.com/alipex/box64-builds/issues/)
 
-## Why?
+## Why does this repository exist?
 
-This project originated with creating box64 executables for custom PufferPanel templates which needed to run on ARM.
+This repository originated with creating box64 binaries for custom [PufferPanel](https://www.pufferpanel.com/) templates which needed to run on an ARM device.
 
-Since it is near impossible to actually do the compilation in such a container, this ended up happening as a result.
+Since it is near impossible to actually do the compilation in the game containers, this ended up happening as a result.
 
-Anyone can implement these executables into their projects without needing to compile the project or extract the release from a package.
+Anyone can implement these binaries into their projects without needing to compile the project or extract the release from a package.
 
 ## License
 
