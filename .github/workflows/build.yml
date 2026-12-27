@@ -7,6 +7,11 @@ on:
         description: 'Box64 version (tag) to build (leave empty if using latest version)'
         required: false
         default: ''
+      draft:
+        description: 'Create the GitHub Release as a draft'
+        type: boolean
+        required: false
+        default: false
   workflow_call:
     inputs:
       version:
@@ -14,6 +19,11 @@ on:
         type: string
         required: false
         default: ''
+      draft:
+        description: 'Create the GitHub Release as a draft'
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: build-box64-${{ inputs.version || 'latest' }}
@@ -346,35 +356,6 @@ jobs:
             echo "- **Build Date**: ${BUILD_DATE}"
             echo "- **Workflow**: [#${GITHUB_RUN_NUMBER}](${RUN_URL})"
             echo "- **Source**: [Box64 ${VERSION}](https://github.com/ptitSeb/box64/releases/tag/${VERSION})"
-            echo ""
-            echo "## Artifacts"
-            echo "| Binary | Arch | Features | Size | SHA-256 |"
-            echo "| --- | --- | --- | --- | --- |"
-
-            for bin in "${BINARIES[@]}"; do
-              rest="${bin#box64-${VERSION}-}"
-              arch="${rest%%-*}"
-
-              features=()
-              if [[ "$bin" == *"-dynarec"* ]]; then
-                features+=("Dynarec")
-              else
-                features+=("Interpreter")
-              fi
-              if [[ "$bin" == *"-box32"* ]]; then
-                features+=("Box32")
-              fi
-              features_str=$(IFS=', '; echo "${features[*]}")
-
-              bytes=$(stat -c%s "release-artifacts/${bin}")
-              size=$(numfmt --to=iec-i --suffix=B "$bytes")
-              sha256=$(sha256sum "release-artifacts/${bin}" | awk '{print $1}')
-
-              echo "| \`${bin}\` | ${arch} | ${features_str} | ${size} | \`${sha256}\` |"
-            done
-
-            echo ""
-            echo "Verify downloads with \`sha256sum -c SHA256SUMS.txt\`."
           } > /tmp/release-body.md
 
           cat /tmp/release-body.md
@@ -386,14 +367,15 @@ jobs:
           tag_name: ${{ needs.prepare.outputs.version }}
           name: "Box64 ${{ needs.prepare.outputs.version }}"
           body_path: /tmp/release-body.md
-          draft: false
+          draft: ${{ inputs.draft == true }}
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
-          make_latest: ${{ needs.prepare.outputs.make_latest }}
+          make_latest: ${{ inputs.draft == true && 'false' || needs.prepare.outputs.make_latest }}
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Update and push builds.json
+        if: ${{ inputs.draft != true }}
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
