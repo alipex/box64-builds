@@ -4,19 +4,17 @@ about: Suggest a new target and/or version to support with custom flags
 title: "[NEW TARGET] (specify which target or version to support)"
 labels: new-platform
 assignees: alipex
-
 ---
 
-**Is your requested platform available as a separate flag when building box64?** *You can check [here.](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md)*
-If yes, please write out the flag that is available.
+**Is your platform already a build option in box64?** Check [COMPILE.md](https://github.com/ptitSeb/box64/blob/main/docs/COMPILE.md) first so we don't duplicate something that's already there.
 
-**From which version is this target available?**
-This will help me determine from which version is this option available.
+**If it is, which version added it?**
+Just a rough idea that helps track down when it showed up.
 
-**Did you already try compile it yourself?**
-If yes, what dependencies and tools did you take advantage of?
+**Have you tried building it yourself yet?**
+If so, what tools, libraries, or flags did you use?
 
-What additional steps did you take to make it fully compile?
+Anything else you had to tweak or patch to get it compiling?
 
-**Additional context**
-Add any other context here, such as required dependencies when building. This will help me make the changes faster.
+**Anything else?**
+Drop any additional information here - quirks, bugs, etc.
