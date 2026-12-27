@@ -7,14 +7,185 @@ on:
         description: 'Box64 version (tag) to build (leave empty if using latest version)'
         required: false
         default: ''
+  workflow_call:
+    inputs:
+      version:
+        description: 'Box64 version (tag) to build (leave empty if using latest version)'
+        type: string
+        required: false
+        default: ''
 
-permissions:
-  contents: write
+concurrency:
+  group: build-box64-${{ inputs.version || 'latest' }}
+  cancel-in-progress: false
+
+permissions: {}
 
 jobs:
+  prepare:
+    name: Prepare build matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      box32: ${{ steps.resolve.outputs.box32 }}
+      box32_suffix: ${{ steps.resolve.outputs.box32_suffix }}
+      make_latest: ${{ steps.resolve.outputs.make_latest }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+
+    steps:
+      - name: Resolve version, flags, and target matrix
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ -n "$VERSION_INPUT" ]]; then
+            VERSION="$VERSION_INPUT"
+            echo "[i] Using provided version: $VERSION"
+          else
+            echo "Fetching latest release from ptitSeb/box64..."
+            VERSION=$(gh api repos/ptitSeb/box64/releases/latest --jq '.tag_name')
+            if [[ -z "$VERSION" ]]; then
+              echo "[X] Could not determine latest release tag"
+              exit 1
+            fi
+            echo "[i] Using latest release: $VERSION"
+          fi
+
+          if [[ ! "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "[X] Invalid version format: $VERSION"
+            exit 1
+          fi
+
+          if ! git ls-remote --tags --exit-code https://github.com/ptitSeb/box64.git "refs/tags/${VERSION}" >/dev/null 2>&1; then
+            echo "[X] Tag '${VERSION}' does not exist in ptitSeb/box64"
+            exit 1
+          fi
+
+          parse_ver_num() {
+            local raw="$1"
+            local clean="${raw#v}"
+            clean="${clean%%[-+]*}"
+            local maj min pat _
+            IFS='.' read -r maj min pat _ <<< "$clean"
+            maj=$((10#${maj:-0}))
+            min=$((10#${min:-0}))
+            pat=$((10#${pat:-0}))
+            echo $(( maj * 10000 + min * 100 + pat ))
+          }
+
+          VER_NUM=$(parse_ver_num "$VERSION")
+
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          if (( VER_NUM >= 302 )); then
+            BOX32="true"
+            BOX32_SUFFIX="-box32"
+          else
+            BOX32="false"
+            BOX32_SUFFIX=""
+          fi
+
+          if [[ "$PRERELEASE" == "true" ]]; then
+            MAKE_LATEST="false"
+          else
+            LATEST_EXISTING=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>/dev/null || echo "")
+            if [[ -z "$LATEST_EXISTING" || "$LATEST_EXISTING" == "$VERSION" || ! "$LATEST_EXISTING" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+              MAKE_LATEST="true"
+            else
+              EXISTING_VER_NUM=$(parse_ver_num "$LATEST_EXISTING")
+              if (( VER_NUM >= EXISTING_VER_NUM )); then
+                MAKE_LATEST="true"
+              else
+                MAKE_LATEST="false"
+              fi
+            fi
+          fi
+
+          MATRIX=$(jq -n -c --argjson ver "$VER_NUM" '{
+            include: ([
+              {
+                name: "aarch64 (dynarec)",
+                arch: "aarch64",
+                system_processor: "aarch64",
+                apt_package: "gcc-aarch64-linux-gnu",
+                compiler: "aarch64-linux-gnu-gcc",
+                elf_pattern: "ARM aarch64",
+                dynarec: true,
+                cmake_flag: "-DARM_DYNAREC=ON",
+                dynarec_suffix: "-dynarec",
+                min_version: 6
+              },
+              {
+                name: "aarch64 (interpreter)",
+                arch: "aarch64",
+                system_processor: "aarch64",
+                apt_package: "gcc-aarch64-linux-gnu",
+                compiler: "aarch64-linux-gnu-gcc",
+                elf_pattern: "ARM aarch64",
+                dynarec: false,
+                cmake_flag: "-DARM_DYNAREC=OFF",
+                dynarec_suffix: "",
+                min_version: 0
+              },
+              {
+                name: "rv64gc (dynarec)",
+                arch: "rv64gc",
+                system_processor: "riscv64",
+                apt_package: "gcc-riscv64-linux-gnu",
+                compiler: "riscv64-linux-gnu-gcc",
+                elf_pattern: "UCB RISC-V",
+                dynarec: true,
+                cmake_flag: "-DRV64_DYNAREC=ON",
+                dynarec_suffix: "-dynarec",
+                min_version: 204
+              },
+              {
+                name: "rv64gc (interpreter)",
+                arch: "rv64gc",
+                system_processor: "riscv64",
+                apt_package: "gcc-riscv64-linux-gnu",
+                compiler: "riscv64-linux-gnu-gcc",
+                elf_pattern: "UCB RISC-V",
+                dynarec: false,
+                cmake_flag: "-DRV64_DYNAREC=OFF",
+                dynarec_suffix: "",
+                min_version: 108
+              }
+            ] | map(select(.min_version <= $ver)))
+          }')
+
+          MATRIX_COUNT=$(echo "$MATRIX" | jq '.include | length')
+          if (( MATRIX_COUNT == 0 )); then
+            echo "[X] No supported targets found for version $VERSION"
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "box32=$BOX32" >> "$GITHUB_OUTPUT"
+          echo "box32_suffix=$BOX32_SUFFIX" >> "$GITHUB_OUTPUT"
+          echo "make_latest=$MAKE_LATEST" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+          echo "[i] Prepared $MATRIX_COUNT target(s) for $VERSION (box32=$BOX32, prerelease=$PRERELEASE, make_latest=$MAKE_LATEST)"
+
   build-matrix:
     name: Build Box64 using matrix
     runs-on: ubuntu-latest
+    needs: prepare
+    permissions:
+      contents: read
     strategy:
       matrix:
         arch: [aarch64, rv64gc]
@@ -42,27 +213,14 @@ jobs:
 
       - name: Determine build version
         id: set_ref
+        env:
+          REF: ${{ needs.prepare.outputs.version }}
         run: |
           set -e
-          VERSION_INPUT="${{ github.event.inputs.version }}"
-          if [[ -n "$VERSION_INPUT" ]]; then
-            REF="$VERSION_INPUT"
-            REF_TYPE="version"
-            echo "[i] Using manually provided version: $REF"
-          else
-            echo "Fetching latest tag from box64 repository..."
-            latest_tag=$(git ls-remote --tags https://github.com/ptitSeb/box64 | awk -F/ '{print $3}' | grep -v '{}' | sort -V | tail -n1) || { echo "[X] Failed to fetch latest tag"; exit 1; }
-            if [[ -z "$latest_tag" ]]; then
-              echo "[X] Could not determine latest tag"
-              exit 1
-            fi
-            REF="$latest_tag"
-            REF_TYPE="version"
-            echo "[i] Using latest tag ($REF)"
-          fi
-          echo "ref=$REF" >> $GITHUB_ENV
-          echo "reftype=$REF_TYPE" >> $GITHUB_ENV
-          echo "version_ref=$REF" >> $GITHUB_OUTPUT
+          echo "[i] Using resolved version: $REF"
+          echo "ref=$REF" >> "$GITHUB_ENV"
+          echo "reftype=version" >> "$GITHUB_ENV"
+          echo "version_ref=$REF" >> "$GITHUB_OUTPUT"
 
       - name: Clone box64 source
         run: |
@@ -256,6 +414,8 @@ jobs:
     name: Create new release
     runs-on: ubuntu-latest
     needs: build-matrix
+    permissions:
+      contents: write
     if: needs.build-matrix.result == 'success' && needs.build-matrix.outputs.has_successful_builds == 'true'
 
     steps:
@@ -282,7 +442,7 @@ jobs:
         id: generate_release_body
         run: |
           BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          VERSION_REF="${{ needs.build-matrix.outputs.version_ref || github.event.inputs.version || 'latest' }}"
+          VERSION_REF="${{ needs.build-matrix.outputs.version_ref || inputs.version || 'latest' }}"
 
           SUCCESSFUL_BUILDS=()
           while IFS= read -r -d '' file; do
@@ -313,8 +473,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release-artifacts/**/*
-          tag_name: ${{ needs.build-matrix.outputs.version_ref || github.event.inputs.version || 'latest' }}
-          name: "Box64 ${{ needs.build-matrix.outputs.version_ref || github.event.inputs.version || 'latest' }}"
+          tag_name: ${{ needs.build-matrix.outputs.version_ref || inputs.version || 'latest' }}
+          name: "Box64 ${{ needs.build-matrix.outputs.version_ref || inputs.version || 'latest' }}"
           body: ${{ steps.generate_release_body.outputs.release_body }}
           draft: false
           prerelease: false
@@ -326,6 +486,8 @@ jobs:
     name: Update builds database
     runs-on: ubuntu-latest
     needs: [build-matrix, create-release]
+    permissions:
+      contents: write
     if: needs.build-matrix.result == 'success' && needs.create-release.result == 'success'
 
     steps:
