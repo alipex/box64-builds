@@ -1,6 +1,19 @@
 {
   "builds": [
     {
+      "version": "v0.3.2",
+      "workflow_number": "49",
+      "run_id": "52111056014",
+      "run_url": "https://github.com/alipex/box64-builds/actions/runs/52111056014",
+      "build_date": "2026-12-27T12:55:30Z",
+      "artifacts": [
+        "box64-v0.3.2-aarch64-box32",
+        "box64-v0.3.2-aarch64-dynarec-box32",
+        "box64-v0.3.2-rv64gc-box32",
+        "box64-v0.3.2-rv64gc-dynarec-box32"
+      ]
+    },
+    {
       "version": "v0.3.8",
       "workflow_number": "42",
       "run_id": "20038265450",
@@ -52,6 +65,5 @@
         "box64-v0.4.4-aarch64-box32"
       ]
     }
-  ],
-  "last_checked": "2026-12-15T20:56:34.060Z"
+  ]
 }
