@@ -180,243 +180,129 @@ jobs:
 
           echo "[i] Prepared $MATRIX_COUNT target(s) for $VERSION (box32=$BOX32, prerelease=$PRERELEASE, make_latest=$MAKE_LATEST)"
 
-  build-matrix:
-    name: Build Box64 using matrix
+  build:
+    name: Build ${{ matrix.name }}
     runs-on: ubuntu-latest
     needs: prepare
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
-      matrix:
-        arch: [aarch64, rv64gc]
-        dynarec: [true, false]
-
-    outputs:
-      build_info: ${{ steps.set_build_info.outputs.build_info }}
-      version_ref: ${{ steps.set_ref.outputs.version_ref }}
-      has_successful_builds: ${{ steps.check_builds.outputs.has_successful_builds }}
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install dependencies
-        run: |
-          set -e
-          if [[ "${{ matrix.arch }}" == "aarch64" ]]; then
-            sudo apt update || { echo "[X] Failed to update apt packages"; exit 1; }
-            sudo apt install -y build-essential cmake git gcc-aarch64-linux-gnu g++-aarch64-linux-gnu || { echo "[X] Failed to install aarch64 dependencies"; exit 1; }
-          elif [[ "${{ matrix.arch }}" == "rv64gc" ]]; then
-            sudo apt update || { echo "[X] Failed to update apt packages"; exit 1; }
-            sudo apt install -y build-essential cmake git gcc-riscv64-linux-gnu g++-riscv64-linux-gnu || { echo "[X] Failed to install rv64gc dependencies"; exit 1; }
-          fi
-
-      - name: Determine build version
-        id: set_ref
+      - name: Install cross-compiler
         env:
-          REF: ${{ needs.prepare.outputs.version }}
+          APT_PACKAGE: ${{ matrix.apt_package }}
         run: |
-          set -e
-          echo "[i] Using resolved version: $REF"
-          echo "ref=$REF" >> "$GITHUB_ENV"
-          echo "reftype=version" >> "$GITHUB_ENV"
-          echo "version_ref=$REF" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y "$APT_PACKAGE"
 
       - name: Clone box64 source
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          set -e
-          git clone https://github.com/ptitSeb/box64.git src || { echo "[X] Failed to clone box64 repository"; exit 1; }
-          cd src
-          echo "Checking out version: ${{ env.ref }}"
-          if [[ "${{ env.reftype }}" == "version" ]]; then
-            if git rev-parse "refs/tags/${{ env.ref }}" >/dev/null 2>&1; then
-              git checkout "tags/${{ env.ref }}" || { echo "[X] Failed to checkout tag ${{ env.ref }}"; exit 1; }
-            else
-              echo "[X] Tag '${{ env.ref }}' does not exist"
-              exit 1
-            fi
-          else
-            git checkout "${{ env.ref }}" || { echo "[X] Failed to checkout commit ${{ env.ref }}" ; exit 1; }
-          fi
-
-      - name: Check version support
-        id: check_support
-        run: |
-          set -e
-          if [[ ! "${{ env.ref }}" =~ ^v?[0-9] ]]; then
-            echo "[X] Invalid version format: ${{ env.ref }}"
-            exit 1
-          fi
-          ver=$(echo "${{ env.ref }}" | sed 's/^v//')
-          major=$(echo "$ver" | awk -F. '{print $1}')
-          minor=$(echo "$ver" | awk -F. '{print $2}')
-          patch=$(echo "$ver" | awk -F. '{print $3}')
-          major=${major:-0}
-          minor=${minor:-0}
-          patch=${patch:-0}
-          ver_num=$(( major * 10000 + minor * 100 + patch ))
-          skip_build=false
-          skip_dynarec=false
-
-          if [[ "${{ matrix.arch }}" == "rv64gc" && $ver_num -lt 108 ]]; then
-            echo "[!] RISC-V not supported in version ${{ env.ref }} (needs v0.1.8+)"
-            skip_build=true
-          fi
-
-          if [[ "${{ matrix.dynarec }}" == "true" ]]; then
-            if [[ "${{ matrix.arch }}" == "aarch64" && $ver_num -lt 6 ]]; then
-              echo "[!] ARM64 dynarec not supported in version ${{ env.ref }} (needs v0.0.6+)"
-              skip_dynarec=true
-            elif [[ "${{ matrix.arch }}" == "rv64gc" && $ver_num -lt 204 ]]; then
-              echo "[!] RISC-V dynarec not supported in version ${{ env.ref }} (needs v0.2.4+)"
-              skip_dynarec=true
-            fi
-          fi
-
-          echo "skip_build=$skip_build" >> $GITHUB_OUTPUT
-          echo "skip_dynarec=$skip_dynarec" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          git clone --depth 1 --branch "$VERSION" https://github.com/ptitSeb/box64.git src
 
       - name: Build box64
-        if: steps.check_support.outputs.skip_build != 'true' && steps.check_support.outputs.skip_dynarec != 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          SYSTEM_PROCESSOR: ${{ matrix.system_processor }}
+          COMPILER: ${{ matrix.compiler }}
+          CMAKE_FLAG: ${{ matrix.cmake_flag }}
+          DYNAREC_SUFFIX: ${{ matrix.dynarec_suffix }}
+          BOX32: ${{ needs.prepare.outputs.box32 }}
+          BOX32_SUFFIX: ${{ needs.prepare.outputs.box32_suffix }}
         run: |
-          set -e
-          WORKDIR=$GITHUB_WORKSPACE
-          SOURCE_DIR=$WORKDIR/src
-          BUILD_DIR=$WORKDIR/build-${{ matrix.arch }}-${{ matrix.dynarec }}
+          set -euo pipefail
+          SOURCE_DIR="$GITHUB_WORKSPACE/src"
+          BUILD_DIR="$GITHUB_WORKSPACE/build-${ARCH}${DYNAREC_SUFFIX}"
 
           if [[ ! -d "$SOURCE_DIR" ]]; then
             echo "[X] Source directory $SOURCE_DIR does not exist"
             exit 1
           fi
 
-          mkdir -p $BUILD_DIR || { echo "[X] Failed to create build directory"; exit 1; }
-          cd $BUILD_DIR
-
-          if [[ "${{ matrix.arch }}" == "aarch64" ]]; then
-            SYSTEM_PROCESSOR="aarch64"
-            C_COMPILER="aarch64-linux-gnu-gcc"
-            if [[ "${{ matrix.dynarec }}" == "true" ]]; then
-              FLAGS="-DARM_DYNAREC=ON"
-              DYNAREC_SUFFIX="-dynarec"
-              echo "ARM64 Dynarec: ENABLED"
-            else
-              FLAGS=""
-              DYNAREC_SUFFIX=""
-              echo "ARM64 Dynarec: DISABLED"
-            fi
-          elif [[ "${{ matrix.arch }}" == "rv64gc" ]]; then
-            SYSTEM_PROCESSOR="riscv64"
-            C_COMPILER="riscv64-linux-gnu-gcc"
-            if [[ "${{ matrix.dynarec }}" == "true" ]]; then
-              FLAGS="-DRV64_DYNAREC=ON"
-              DYNAREC_SUFFIX="-dynarec"
-              echo "RISC-V Dynarec: ENABLED"
-            else
-              FLAGS=""
-              DYNAREC_SUFFIX=""
-              echo "RISC-V Dynarec: DISABLED"
-            fi
-          fi
-
-          if ! command -v "$C_COMPILER" &> /dev/null; then
-            echo "ERROR: Compiler $C_COMPILER not found"
+          if ! command -v "$COMPILER" >/dev/null 2>&1; then
+            echo "[X] Compiler $COMPILER not found"
             exit 1
           fi
 
-          FLAGS="$FLAGS -DCMAKE_BUILD_TYPE=Release"
-          FLAGS="$FLAGS -DCMAKE_SYSTEM_NAME=Linux"
-          FLAGS="$FLAGS -DCMAKE_SYSTEM_PROCESSOR=$SYSTEM_PROCESSOR"
-          FLAGS="$FLAGS -DCMAKE_C_COMPILER=$C_COMPILER"
+          mkdir -p "$BUILD_DIR"
+          cd "$BUILD_DIR"
 
-          ver=$(echo "${{ env.ref }}" | sed 's/^v//')
-          major=$(echo "$ver" | awk -F. '{print $1}')
-          minor=$(echo "$ver" | awk -F. '{print $2}')
-          patch=$(echo "$ver" | awk -F. '{print $3}')
-          major=${major:-0}
-          minor=${minor:-0}
-          patch=${patch:-0}
-          ver_num=$(( major * 10000 + minor * 100 + patch ))
+          CMAKE_ARGS=(
+            "$CMAKE_FLAG"
+            "-DCMAKE_BUILD_TYPE=Release"
+            "-DCMAKE_SYSTEM_NAME=Linux"
+            "-DCMAKE_SYSTEM_PROCESSOR=${SYSTEM_PROCESSOR}"
+            "-DCMAKE_C_COMPILER=${COMPILER}"
+          )
 
-          if [[ $ver_num -ge 302 ]]; then
-            FLAGS="$FLAGS -DBOX32=ON -DBOX32_BINFMT=ON"
-            BOX32_SUFFIX="-box32"
-            echo "Box32: ENABLED"
+          if [[ "$BOX32" == "true" ]]; then
+            CMAKE_ARGS+=("-DBOX32=ON" "-DBOX32_BINFMT=ON")
           else
-            FLAGS="$FLAGS -DBOX32=OFF"
-            BOX32_SUFFIX=""
-            echo "Box32: DISABLED (requires v0.3.2+)"
+            CMAKE_ARGS+=("-DBOX32=OFF")
           fi
 
-          echo "DYNAREC_SUFFIX=$DYNAREC_SUFFIX" >> $GITHUB_ENV
-          echo "BOX32_SUFFIX=$BOX32_SUFFIX" >> $GITHUB_ENV
+          echo "Configuring CMake with flags: ${CMAKE_ARGS[*]}"
+          cmake "$SOURCE_DIR" "${CMAKE_ARGS[@]}"
 
-          echo "Running cmake with flags: $FLAGS"
-          cmake $SOURCE_DIR $FLAGS || { echo "CMake configuration failed"; exit 1; }
+          echo "Building with $(nproc) parallel jobs..."
+          make -j"$(nproc)"
 
-          echo "Running make..."
-          make -j$(nproc) || { echo "make failed"; exit 1; }
-
-          echo "Locating built binary..."
-          BINARY_PATH=$(find $BUILD_DIR -type f -name "box64" -executable | head -n1)
-          if [[ -f "$BINARY_PATH" ]]; then
-            mkdir -p $WORKDIR/artifacts || { echo "Failed to create artifacts directory"; exit 1; }
-            ARTIFACT_NAME="box64-${{ env.ref }}-${{ matrix.arch }}${DYNAREC_SUFFIX}${BOX32_SUFFIX}"
-            cp "$BINARY_PATH" "$WORKDIR/artifacts/$ARTIFACT_NAME" || { echo "Failed to copy binary"; exit 1; }
-            echo "Build successful: $ARTIFACT_NAME"
-            echo "ARTIFACT_NAME=$ARTIFACT_NAME" >> $GITHUB_ENV
-          else
-            echo "ERROR: box64 binary not found in $BUILD_DIR"
-            echo "Build directory contents:"
-            find $BUILD_DIR -type f | head -20
+          BINARY_PATH=$(find "$BUILD_DIR" -type f -name "box64" -executable | head -n1)
+          if [[ -z "$BINARY_PATH" || ! -f "$BINARY_PATH" ]]; then
+            echo "[X] box64 binary not found in $BUILD_DIR"
+            find "$BUILD_DIR" -type f | head -n 20
             exit 1
           fi
 
-      - name: Upload to GitHub Actions Artifacts
-        if: steps.check_support.outputs.skip_build != 'true' && steps.check_support.outputs.skip_dynarec != 'true'
+          ARTIFACT_NAME="box64-${VERSION}-${ARCH}${DYNAREC_SUFFIX}${BOX32_SUFFIX}"
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp "$BINARY_PATH" "$GITHUB_WORKSPACE/artifacts/${ARTIFACT_NAME}"
+          echo "ARTIFACT_NAME=${ARTIFACT_NAME}" >> "$GITHUB_ENV"
+          echo "[i] Build successful: ${ARTIFACT_NAME}"
+
+      - name: Verify compiled binary
+        env:
+          ELF_PATTERN: ${{ matrix.elf_pattern }}
+        run: |
+          set -euo pipefail
+          BINARY="$GITHUB_WORKSPACE/artifacts/${ARTIFACT_NAME}"
+          FILE_INFO=$(file "$BINARY")
+          echo "$FILE_INFO"
+          ls -lh "$BINARY"
+
+          if [[ "$FILE_INFO" != *"ELF 64-bit"* ]]; then
+            echo "[X] Expected an ELF 64-bit binary, got: $FILE_INFO"
+            exit 1
+          fi
+
+          if [[ "$FILE_INFO" != *"$ELF_PATTERN"* ]]; then
+            echo "[X] Expected binary architecture matching '$ELF_PATTERN', got: $FILE_INFO"
+            exit 1
+          fi
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: artifacts/${{ env.ARTIFACT_NAME }}
-
-      - name: Set build info for release
-        if: steps.check_support.outputs.skip_build != 'true' && steps.check_support.outputs.skip_dynarec != 'true'
-        id: set_build_info
-        run: |
-          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          BUILD_INFO_JSON=$(jq -n -c \
-            --arg arch "${{ matrix.arch }}" \
-            --arg dynarec "${{ matrix.dynarec }}" \
-            --arg box32 "${{ env.BOX32_SUFFIX != '' }}" \
-            --arg artifact "${{ env.ARTIFACT_NAME }}" \
-            --arg date "$BUILD_DATE" \
-            '{
-              arch: $arch,
-              dynarec: $dynarec,
-              box32: $box32,
-              artifact: $artifact,
-              date: $date
-            }')
-          echo "build_info=$BUILD_INFO_JSON" >> $GITHUB_OUTPUT
-
-      - name: Check if any builds were successful
-        if: always()
-        id: check_builds
-        run: |
-          if [[ "${{ steps.check_support.outputs.skip_build }}" != "true" && "${{ steps.check_support.outputs.skip_dynarec }}" != "true" && "${{ job.status }}" == "success" ]]; then
-            echo "This matrix job built successfully"
-            echo "has_successful_builds=true" >> $GITHUB_OUTPUT
-          else
-            echo "This matrix job did not produce a build"
-            echo "has_successful_builds=false" >> $GITHUB_OUTPUT
-          fi
+          retention-days: 1
+          if-no-files-found: error
 
   create-release:
     name: Create new release
     runs-on: ubuntu-latest
-    needs: build-matrix
+    needs: [prepare, build]
     permissions:
       contents: write
-    if: needs.build-matrix.result == 'success' && needs.build-matrix.outputs.has_successful_builds == 'true'
+    if: needs.build.result == 'success'
 
     steps:
       - name: Checkout repository
@@ -442,7 +328,7 @@ jobs:
         id: generate_release_body
         run: |
           BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          VERSION_REF="${{ needs.build-matrix.outputs.version_ref || inputs.version || 'latest' }}"
+          VERSION_REF="${{ needs.prepare.outputs.version }}"
 
           SUCCESSFUL_BUILDS=()
           while IFS= read -r -d '' file; do
@@ -473,8 +359,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release-artifacts/**/*
-          tag_name: ${{ needs.build-matrix.outputs.version_ref || inputs.version || 'latest' }}
-          name: "Box64 ${{ needs.build-matrix.outputs.version_ref || inputs.version || 'latest' }}"
+          tag_name: ${{ needs.prepare.outputs.version }}
+          name: "Box64 ${{ needs.prepare.outputs.version }}"
           body: ${{ steps.generate_release_body.outputs.release_body }}
           draft: false
           prerelease: false
@@ -485,10 +371,10 @@ jobs:
   update-builds-json:
     name: Update builds database
     runs-on: ubuntu-latest
-    needs: [build-matrix, create-release]
+    needs: [prepare, build, create-release]
     permissions:
       contents: write
-    if: needs.build-matrix.result == 'success' && needs.create-release.result == 'success'
+    if: needs.build.result == 'success' && needs.create-release.result == 'success'
 
     steps:
       - name: Checkout repository
@@ -522,7 +408,7 @@ jobs:
           fi
 
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          VERSION="${{ needs.build-matrix.outputs.version_ref }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
           BUILD_INFO_JSON=$(jq -n \
             --arg version "$VERSION" \
             --arg workflow "${{ github.run_number }}" \
@@ -543,7 +429,7 @@ jobs:
 
       - name: Update builds.json
         run: |
-          VERSION="${{ needs.build-matrix.outputs.version_ref }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
           echo '${{ steps.artifacts_info.outputs.build_info }}' > new_build.json
           if ! jq empty new_build.json 2>/dev/null; then
             echo "Error: Invalid JSON in build_info"
@@ -576,7 +462,7 @@ jobs:
 
           git pull --rebase || echo "Pull failed, continuing..."
           git add builds.json
-          git commit -m "Add build ${{ needs.build-matrix.outputs.version_ref }} to builds.json (Workflow #${{ github.run_number }})" || exit 0
+          git commit -m "Add build ${{ needs.prepare.outputs.version }} to builds.json (Workflow #${{ github.run_number }})" || exit 0
 
           for i in 1 2 3; do
             if git push; then
