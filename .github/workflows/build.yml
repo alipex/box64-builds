@@ -296,124 +296,127 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  create-release:
-    name: Create new release
+  release:
+    name: Publish release and update builds.json
     runs-on: ubuntu-latest
     needs: [prepare, build]
+    if: needs.build.result == 'success'
+    timeout-minutes: 10
     permissions:
       contents: write
-    if: needs.build.result == 'success'
+    concurrency:
+      group: release-box64-${{ needs.prepare.outputs.version }}
+      cancel-in-progress: false
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download all artifacts
+      - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
+          merge-multiple: true
 
-      - name: Check if any artifacts exist
-        id: check_artifacts
+      - name: Generate checksums and release notes
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          if find release-artifacts -name "box64-*" -type f | read; then
-            echo "Artifacts found, proceeding with release creation"
-            echo "artifacts_exist=true" >> $GITHUB_OUTPUT
-          else
-            echo "No artifacts found, skipping release creation"
-            echo "artifacts_exist=false" >> $GITHUB_OUTPUT
-          fi
+          set -euo pipefail
 
-      - name: Generate release body
-        id: generate_release_body
-        run: |
-          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          VERSION_REF="${{ needs.prepare.outputs.version }}"
+          mapfile -t BINARIES < <(
+            find release-artifacts -maxdepth 1 -type f -name "box64-*" -printf '%f\n' | LC_ALL=C sort
+          )
 
-          SUCCESSFUL_BUILDS=()
-          while IFS= read -r -d '' file; do
-            ARTIFACT_NAME=$(basename "$file")
-            echo "Found artifact: $ARTIFACT_NAME"
-            if [[ "$ARTIFACT_NAME" =~ box64-(.+)-(.+)$ ]]; then
-              SUCCESSFUL_BUILDS+=("$ARTIFACT_NAME")
-            fi
-          done < <(find release-artifacts -type f -name "box64-*" -print0 2>/dev/null || true)
-
-          if [[ ${#SUCCESSFUL_BUILDS[@]} -eq 0 ]]; then
-            echo "[X] No successful builds found, cannot create release"
-            echo "release_body=No builds were successfully created" >> $GITHUB_OUTPUT
+          if (( ${#BINARIES[@]} == 0 )); then
+            echo "[X] No compiled box64 binaries found in release-artifacts"
             exit 1
           fi
 
-          RELEASE_BODY="$RELEASE_BODY## Build Information\n"
-          RELEASE_BODY="$RELEASE_BODY- **Build Date**: $BUILD_DATE\n"
-          RELEASE_BODY="$RELEASE_BODY- **Workflow**: [#${{ github.run_number }}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)\n"
-          RELEASE_BODY="$RELEASE_BODY- **Source**: [Box64 $VERSION_REF](https://github.com/ptitSeb/box64/releases/tag/$VERSION_REF)\n"
+          (
+            cd release-artifacts
+            LC_ALL=C sha256sum "${BINARIES[@]}" > SHA256SUMS.txt
+          )
 
-          echo "release_body<<EOF" >> $GITHUB_OUTPUT
-          echo -e "$RELEASE_BODY" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          {
+            echo "## Build Information"
+            echo "- **Build Date**: ${BUILD_DATE}"
+            echo "- **Workflow**: [#${GITHUB_RUN_NUMBER}](${RUN_URL})"
+            echo "- **Source**: [Box64 ${VERSION}](https://github.com/ptitSeb/box64/releases/tag/${VERSION})"
+            echo ""
+            echo "## Artifacts"
+            echo "| Binary | Arch | Features | Size | SHA-256 |"
+            echo "| --- | --- | --- | --- | --- |"
+
+            for bin in "${BINARIES[@]}"; do
+              rest="${bin#box64-${VERSION}-}"
+              arch="${rest%%-*}"
+
+              features=()
+              if [[ "$bin" == *"-dynarec"* ]]; then
+                features+=("Dynarec")
+              else
+                features+=("Interpreter")
+              fi
+              if [[ "$bin" == *"-box32"* ]]; then
+                features+=("Box32")
+              fi
+              features_str=$(IFS=', '; echo "${features[*]}")
+
+              bytes=$(stat -c%s "release-artifacts/${bin}")
+              size=$(numfmt --to=iec-i --suffix=B "$bytes")
+              sha256=$(sha256sum "release-artifacts/${bin}" | awk '{print $1}')
+
+              echo "| \`${bin}\` | ${arch} | ${features_str} | ${size} | \`${sha256}\` |"
+            done
+
+            echo ""
+            echo "Verify downloads with \`sha256sum -c SHA256SUMS.txt\`."
+          } > /tmp/release-body.md
+
+          cat /tmp/release-body.md
 
       - name: Create GitHub Release
-        if: steps.check_artifacts.outputs.artifacts_exist == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          files: release-artifacts/**/*
+          files: release-artifacts/*
           tag_name: ${{ needs.prepare.outputs.version }}
           name: "Box64 ${{ needs.prepare.outputs.version }}"
-          body: ${{ steps.generate_release_body.outputs.release_body }}
+          body_path: /tmp/release-body.md
           draft: false
-          prerelease: false
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.prepare.outputs.make_latest }}
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  update-builds-json:
-    name: Update builds database
-    runs-on: ubuntu-latest
-    needs: [prepare, build, create-release]
-    permissions:
-      contents: write
-    if: needs.build.result == 'success' && needs.create-release.result == 'success'
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install jq
-        run: sudo apt-get update && sudo apt-get install -y jq
-
-      - name: Load or initialize builds.json
+      - name: Update and push builds.json
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          if [ -f builds.json ]; then
-            echo "Loading existing builds.json"
-          else
-            echo "Creating new builds.json"
-            echo '{"builds": [], "last_checked": ""}' > builds.json
+          set -euo pipefail
+
+          if [[ ! -f builds.json ]]; then
+            echo '{"builds": []}' > builds.json
           fi
 
-      - name: Download artifacts to get artifact list
-        uses: actions/download-artifact@v4
-        with:
-          path: downloaded-artifacts
-
-      - name: Get build artifacts info
-        id: artifacts_info
-        run: |
-          if find downloaded-artifacts -name "box64-*" -type f ! -name "*.sha256" 2>/dev/null | read -r; then
-            ARTIFACT_LIST=$(find downloaded-artifacts -name "box64-*" -type f ! -name "*.sha256" 2>/dev/null | xargs -I {} basename {} | jq -R -s -c 'split("\n") | map(select(. != ""))')
-          else
-            ARTIFACT_LIST='[]'
-            echo "Warning: No artifacts found!"
-          fi
+          ARTIFACT_LIST=$(
+            find release-artifacts -maxdepth 1 -type f -name "box64-*" ! -name "*.sha256" -printf '%f\n' \
+              | LC_ALL=C sort \
+              | jq -R -s -c 'split("\n") | map(select(. != ""))'
+          )
 
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          VERSION="${{ needs.prepare.outputs.version }}"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
           BUILD_INFO_JSON=$(jq -n \
             --arg version "$VERSION" \
-            --arg workflow "${{ github.run_number }}" \
-            --arg run_id "${{ github.run_id }}" \
-            --arg run_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg workflow "$GITHUB_RUN_NUMBER" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_url "$RUN_URL" \
             --arg date "$BUILD_DATE" \
             --argjson artifacts "$ARTIFACT_LIST" \
             '{
@@ -423,54 +426,43 @@ jobs:
               run_url: $run_url,
               build_date: $date,
               artifacts: $artifacts
-            }' | jq -c .)
+            }')
 
-          echo "build_info=$BUILD_INFO_JSON" >> $GITHUB_OUTPUT
+          TMP_FILE=$(mktemp)
+          trap 'rm -f "$TMP_FILE"' EXIT
 
-      - name: Update builds.json
-        run: |
-          VERSION="${{ needs.prepare.outputs.version }}"
-          echo '${{ steps.artifacts_info.outputs.build_info }}' > new_build.json
-          if ! jq empty new_build.json 2>/dev/null; then
-            echo "Error: Invalid JSON in build_info"
-            echo "Raw output:"
-            cat new_build.json
-            exit 1
+          jq --arg version "$VERSION" --argjson new_build "$BUILD_INFO_JSON" '
+            del(.last_checked)
+            | .builds = (
+                ((.builds // []) | map(select(.version != $version))) + [$new_build]
+                | sort_by(.version | ltrimstr("v") | split("-")[0] | split(".") | map(tonumber? // 0))
+              )
+          ' builds.json > "$TMP_FILE"
+
+          jq empty "$TMP_FILE"
+          mv "$TMP_FILE" builds.json
+
+          if git diff --quiet -- builds.json; then
+            echo "[i] builds.json has no changes to commit"
+            exit 0
           fi
 
-          cp builds.json builds.json.backup
-          if ! jq --arg version "$VERSION" '.builds = (.builds | map(select(.version != $version)))' builds.json > builds.json.tmp; then
-            echo "Error: Failed to process builds.json"
-            cp builds.json.backup builds.json
-            exit 1
-          fi
-          mv builds.json.tmp builds.json
-
-          if ! jq --slurpfile new_build new_build.json '.builds += $new_build' builds.json > builds.json.tmp; then
-            echo "Error: Failed to add new build to builds.json"
-            cp builds.json.backup builds.json
-            exit 1
-          fi
-          mv builds.json.tmp builds.json
-
-          echo "Updated builds.json with version $VERSION"
-
-      - name: Commit and push builds.json
-        run: |
-          git config user.name "GitHub Actions"
-          git config user.email "actions@github.com"
-
-          git pull --rebase || echo "Pull failed, continuing..."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add builds.json
-          git commit -m "Add build ${{ needs.prepare.outputs.version }} to builds.json (Workflow #${{ github.run_number }})" || exit 0
+          git commit -m "builds.json: record ${VERSION} (Workflow #${GITHUB_RUN_NUMBER})"
 
-          for i in 1 2 3; do
-            if git push; then
-              echo "Push successful"
-              break
-            else
-              echo "Push failed, attempt $i/3"
+          for attempt in 1 2 3; do
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "[i] Successfully pushed builds.json"
+              exit 0
+            fi
+            echo "[!] Push failed (attempt ${attempt}/3)"
+            if (( attempt < 3 )); then
               sleep 5
-              git pull --rebase || echo "Rebase failed"
+              git pull --rebase origin "${GITHUB_REF_NAME}"
             fi
           done
+
+          echo "[X] Failed to push builds.json after 3 attempts"
+          exit 1
