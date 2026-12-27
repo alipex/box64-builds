@@ -6,6 +6,7 @@ Here you can find various versions of [box64](https://github.com/ptitSeb/box64) 
 
 - This repository includes versions with the dynamic re-compiler (introduced in box64 v0.0.6 for aarch64, and in box64 v0.2.4 for rv64gc). Binaries that have it have "dynarec" in their names.
 - All releases include box32 by default, starting with box64 v0.3.2.
+- Each release includes a `SHA256SUMS.txt` file so you can verify downloaded binaries with `sha256sum -c SHA256SUMS.txt`.
 
 ## Downloads
 
