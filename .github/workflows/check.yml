@@ -5,82 +5,108 @@ on:
     - cron: '0 2 1,15 * *'
   workflow_dispatch:
 
+concurrency:
+  group: check-box64-releases
+  cancel-in-progress: false
+
 permissions:
-  actions: write
-  contents: write
+  contents: read
 
 jobs:
-  check-releases:
+  check:
+    name: Check upstream Box64 release
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check_release.outputs.version }}
+      should_build: ${{ steps.check_release.outputs.should_build }}
+      needs_keepalive: ${{ steps.check_keepalive.outputs.needs_keepalive }}
+      default_branch: ${{ steps.check_keepalive.outputs.default_branch }}
+
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Check latest Box64 release
+        id: check_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
 
-      - name: Check and trigger
-        uses: actions/github-script@v7
+          LATEST_TAG=$(gh api repos/ptitSeb/box64/releases/latest --jq '.tag_name')
+          if [[ -z "$LATEST_TAG" ]]; then
+            echo "[X] Could not determine latest upstream release tag"
+            exit 1
+          fi
+
+          echo "[i] Latest upstream Box64 release: ${LATEST_TAG}"
+          echo "version=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
+
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${LATEST_TAG}" >/dev/null 2>&1; then
+            echo "[i] Release ${LATEST_TAG} already exists in ${GITHUB_REPOSITORY}; skipping build"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "[i] Release ${LATEST_TAG} not found in ${GITHUB_REPOSITORY}; triggering build"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check workflow inactivity window
+        id: check_keepalive
+        if: steps.check_release.outputs.should_build == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          DEFAULT_BRANCH=$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.default_branch')
+          LAST_COMMIT_DATE=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${DEFAULT_BRANCH}" --jq '.commit.committer.date')
+          LAST_COMMIT_EPOCH=$(date -u -d "$LAST_COMMIT_DATE" +%s)
+          NOW_EPOCH=$(date -u +%s)
+          DAYS_SINCE=$(( (NOW_EPOCH - LAST_COMMIT_EPOCH) / 86400 ))
+
+          echo "[i] Default branch '${DEFAULT_BRANCH}' last commit: ${LAST_COMMIT_DATE} (${DAYS_SINCE} days ago)"
+          echo "default_branch=${DEFAULT_BRANCH}" >> "$GITHUB_OUTPUT"
+
+          if (( DAYS_SINCE >= 50 )); then
+            echo "[i] >= 50 days since last commit; keepalive commit needed"
+            echo "needs_keepalive=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "[i] < 50 days since last commit; no keepalive commit needed"
+            echo "needs_keepalive=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build new release
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+
+  keepalive:
+    name: Keep scheduled workflow active
+    needs: check
+    if: >-
+      needs.check.outputs.should_build == 'false' &&
+      needs.check.outputs.needs_keepalive == 'true' &&
+      github.ref == format('refs/heads/{0}', needs.check.outputs.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const fs = require('fs');
-            const path = require('path');
-            const { execSync } = require('child_process');
+          fetch-depth: 1
 
-            // Get latest box64 release
-            const { data: release } = await github.rest.repos.getLatestRelease({
-              owner: 'ptitSeb',
-              repo: 'box64'
-            });
-            const tag = release.tag_name;
-
-            // Load build history
-            const buildsPath = path.join(process.env.GITHUB_WORKSPACE, 'builds.json');
-            let builds = { builds: [], last_checked: '' };
-            if (fs.existsSync(buildsPath)) {
-              try {
-                builds = JSON.parse(fs.readFileSync(buildsPath, 'utf8'));
-              } catch (e) {
-                // If corrupt, start fresh
-              }
-            }
-
-            // Check if we've built this version
-            const known = builds.builds.some(b => b.version === tag);
-            const now = new Date().toISOString();
-
-            // Update history
-            if (!known) {
-              builds.builds.push({ version: tag, built_at: now });
-            }
-            builds.last_checked = now;
-            fs.writeFileSync(buildsPath, JSON.stringify(builds, null, 2));
-
-            // Push changes if any
-            try {
-              execSync('git config user.name "github-actions[bot]"');
-              execSync('git config user.email "github-actions[bot]@users.noreply.github.com"');
-              execSync('git add builds.json');
-              execSync('git commit -m "builds.json: record ' + tag + '"');
-
-              for (let i = 0; i < 3; i++) {
-                try {
-                  execSync('git push origin HEAD:main --force-with-lease');
-                  break;
-                } catch (e) {
-                  if (i === 2) throw e;
-                  execSync('git pull --rebase origin main');
-                }
-              }
-            } catch (_) {
-              // No changes, nothing to commit
-            }
-
-            // Trigger build workflow if new version
-            if (!known) {
-              await github.rest.actions.createWorkflowDispatch({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: 'build.yml',
-                ref: context.ref,
-                inputs: { version: tag }
-              });
-            }
+      - name: Push empty keepalive commit
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "chore: keep scheduled workflow active"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
