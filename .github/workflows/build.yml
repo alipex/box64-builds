@@ -122,58 +122,36 @@ jobs:
             fi
           fi
 
-          MATRIX=$(jq -n -c --argjson ver "$VER_NUM" '{
-            include: ([
-              {
-                name: "aarch64 (dynarec)",
-                arch: "aarch64",
-                system_processor: "aarch64",
-                apt_package: "gcc-aarch64-linux-gnu",
-                compiler: "aarch64-linux-gnu-gcc",
-                elf_pattern: "ARM aarch64",
-                dynarec: true,
-                cmake_flag: "-DARM_DYNAREC=ON",
-                dynarec_suffix: "-dynarec",
-                min_version: 6
-              },
-              {
-                name: "aarch64 (interpreter)",
-                arch: "aarch64",
-                system_processor: "aarch64",
-                apt_package: "gcc-aarch64-linux-gnu",
-                compiler: "aarch64-linux-gnu-gcc",
-                elf_pattern: "ARM aarch64",
-                dynarec: false,
-                cmake_flag: "-DARM_DYNAREC=OFF",
-                dynarec_suffix: "",
-                min_version: 0
-              },
-              {
-                name: "rv64gc (dynarec)",
-                arch: "rv64gc",
-                system_processor: "riscv64",
-                apt_package: "gcc-riscv64-linux-gnu",
-                compiler: "riscv64-linux-gnu-gcc",
-                elf_pattern: "UCB RISC-V",
-                dynarec: true,
-                cmake_flag: "-DRV64_DYNAREC=ON",
-                dynarec_suffix: "-dynarec",
-                min_version: 204
-              },
-              {
-                name: "rv64gc (interpreter)",
-                arch: "rv64gc",
-                system_processor: "riscv64",
-                apt_package: "gcc-riscv64-linux-gnu",
-                compiler: "riscv64-linux-gnu-gcc",
-                elf_pattern: "UCB RISC-V",
-                dynarec: false,
-                cmake_flag: "-DRV64_DYNAREC=OFF",
-                dynarec_suffix: "",
-                min_version: 108
-              }
-            ] | map(select(.min_version <= $ver)))
-          }')
+          MATRIX=$(jq -n -c --argjson ver "$VER_NUM" '
+            [
+              { arch: "aarch64", system_processor: "aarch64", apt_package: "gcc-aarch64-linux-gnu", compiler: "aarch64-linux-gnu-gcc", elf_pattern: "ARM aarch64", dynarec_flag: "ARM_DYNAREC",  target_flag: "",               min_dynarec: 6,   min_interp: 0    },
+              { arch: "m1",      system_processor: "aarch64", apt_package: "gcc-aarch64-linux-gnu", compiler: "aarch64-linux-gnu-gcc", elf_pattern: "ARM aarch64", dynarec_flag: "ARM_DYNAREC",  target_flag: "-DM1=ON",        min_dynarec: 108, min_interp: null },
+              { arch: "rpi3",    system_processor: "aarch64", apt_package: "gcc-aarch64-linux-gnu", compiler: "aarch64-linux-gnu-gcc", elf_pattern: "ARM aarch64", dynarec_flag: "ARM_DYNAREC",  target_flag: "-DRPI3ARM64=ON", min_dynarec: 202, min_interp: null },
+              { arch: "rpi4",    system_processor: "aarch64", apt_package: "gcc-aarch64-linux-gnu", compiler: "aarch64-linux-gnu-gcc", elf_pattern: "ARM aarch64", dynarec_flag: "ARM_DYNAREC",  target_flag: "-DRPI4ARM64=ON", min_dynarec: 6,   min_interp: null },
+              { arch: "rpi5",    system_processor: "aarch64", apt_package: "gcc-aarch64-linux-gnu", compiler: "aarch64-linux-gnu-gcc", elf_pattern: "ARM aarch64", dynarec_flag: "ARM_DYNAREC",  target_flag: "-DRPI5ARM64=ON", min_dynarec: 206, min_interp: null },
+              { arch: "rv64gc",  system_processor: "riscv64", apt_package: "gcc-riscv64-linux-gnu", compiler: "riscv64-linux-gnu-gcc", elf_pattern: "UCB RISC-V",  dynarec_flag: "RV64_DYNAREC", target_flag: "",               min_dynarec: 204, min_interp: 108  }
+            ]
+            | map(
+                {
+                  name: "\(.arch) (dynarec)",
+                  arch, system_processor, apt_package, compiler, elf_pattern, target_flag,
+                  dynarec: true,
+                  cmake_flag: "-D\(.dynarec_flag)=ON",
+                  dynarec_suffix: "-dynarec",
+                  min_version: .min_dynarec
+                },
+                {
+                  name: "\(.arch) (interpreter)",
+                  arch, system_processor, apt_package, compiler, elf_pattern, target_flag,
+                  dynarec: false,
+                  cmake_flag: "-D\(.dynarec_flag)=OFF",
+                  dynarec_suffix: "",
+                  min_version: .min_interp
+                }
+              )
+            | map(select(.min_version != null and .min_version <= $ver))
+            | { include: . }
+          ')
 
           MATRIX_COUNT=$(echo "$MATRIX" | jq '.include | length')
           if (( MATRIX_COUNT == 0 )); then
@@ -224,6 +202,7 @@ jobs:
           SYSTEM_PROCESSOR: ${{ matrix.system_processor }}
           COMPILER: ${{ matrix.compiler }}
           CMAKE_FLAG: ${{ matrix.cmake_flag }}
+          TARGET_FLAG: ${{ matrix.target_flag }}
           DYNAREC_SUFFIX: ${{ matrix.dynarec_suffix }}
           BOX32: ${{ needs.prepare.outputs.box32 }}
           BOX32_SUFFIX: ${{ needs.prepare.outputs.box32_suffix }}
@@ -252,6 +231,10 @@ jobs:
             "-DCMAKE_SYSTEM_PROCESSOR=${SYSTEM_PROCESSOR}"
             "-DCMAKE_C_COMPILER=${COMPILER}"
           )
+
+          if [[ -n "${TARGET_FLAG:-}" ]]; then
+            CMAKE_ARGS+=("$TARGET_FLAG")
+          fi
 
           if [[ "$BOX32" == "true" ]]; then
             CMAKE_ARGS+=("-DBOX32=ON" "-DBOX32_BINFMT=ON")

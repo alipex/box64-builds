@@ -18,19 +18,14 @@ Direct executable downloads can be found under the [Releases tab.](https://githu
 
 **Actively supported targets:**
 
-Executable name | Chip architecture                | Target
---------------- | -------------------------------- | -------------------------------
-box64-aarch64   | ARM 64-bit (aarch64), 4K pages   | Generic ARM64 (aarch64) systems
-box64-rv64gc    | RISC-V 64-bit (rv64gc), 4K pages | Generic RISC-V (rv64gc) systems
-
-**Soon-to-be supported targets:**
-
-Executable name | Chip architecture                | Target
---------------- | -------------------------------- | -------------------------------
-box64-m1        | ARM 64-bit (aarch64), 16K pages  | Asahi Linux (Apple) systems
-box64-rpi3      | ARM 64-bit (aarch64), 16K pages  | Raspberry Pi 3 SoC
-box64-rpi4      | ARM 64-bit (aarch64), 16K pages  | Raspberry Pi 4 SoC
-box64-rpi5      | ARM 64-bit (aarch64), 16K pages  | Raspberry Pi 5 SoC
+Executable name | Chip architecture       | Target
+--------------- | ----------------------- | -----------------------------------
+box64-aarch64   | ARM 64-bit (aarch64)    | Generic ARM64 (aarch64) systems
+box64-m1        | ARM 64-bit (aarch64)    | Asahi Linux (Apple Silicon) systems
+box64-rpi3      | ARM 64-bit (aarch64)    | Raspberry Pi 3 SoC
+box64-rpi4      | ARM 64-bit (aarch64)    | Raspberry Pi 4 SoC
+box64-rpi5      | ARM 64-bit (aarch64)    | Raspberry Pi 5 SoC
+box64-rv64gc    | RISC-V 64-bit (rv64gc)  | Generic RISC-V (rv64gc) systems
 
 Have a target that you would like to see supported? [Open an issue!](https://github.com/alipex/box64-builds/issues/)
 
