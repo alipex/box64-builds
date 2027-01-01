@@ -64,6 +64,23 @@
         "box64-v0.4.4-aarch64-dynarec-box32",
         "box64-v0.4.4-aarch64-box32"
       ]
+    },
+    {
+      "version": "v0.4.6",
+      "workflow_number": "32",
+      "run_id": "53116234925",
+      "run_url": "https://github.com/alipex/box64-builds/actions/runs/53116234925",
+      "build_date": "2027-01-01T09:05:24Z",
+      "artifacts": [
+        "box64-v0.4.6-aarch64-box32",
+        "box64-v0.4.6-aarch64-dynarec-box32",
+        "box64-v0.4.6-m1-dynarec-box32",
+        "box64-v0.4.6-rpi3-dynarec-box32",
+        "box64-v0.4.6-rpi4-dynarec-box32",
+        "box64-v0.4.6-rpi5-dynarec-box32",
+        "box64-v0.4.6-rv64gc-box32",
+        "box64-v0.4.6-rv64gc-dynarec-box32"
+      ]
     }
   ]
 }
